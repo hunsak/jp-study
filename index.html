@@ -481,6 +481,7 @@
     border-color:var(--ai);
   }
   .log-item{
+    cursor:pointer;
     background:var(--washi-card);
     border:1px solid var(--line);
     border-radius:12px;
@@ -720,7 +721,7 @@
 <!-- 기록 추가 모달 -->
 <div class="overlay" id="overlayLog">
   <div class="sheet">
-    <h3>記録 · 오늘 공부 기록</h3>
+    <h3 id="logSheetTitle">記録 · 오늘 공부 기록</h3>
     <div class="field">
       <label>교재</label>
       <select id="lMaterial"></select>
@@ -750,8 +751,9 @@
     </div>
     <div class="sheet-actions">
       <button class="btn btn-ghost" onclick="closeSheet('overlayLog')">취소</button>
-      <button class="btn btn-shu" onclick="saveLog()">기록하기</button>
+      <button class="btn btn-shu" onclick="saveLog()" id="logSaveBtn">기록하기</button>
     </div>
+    <span class="danger-link" id="logDeleteLink" style="display:none;" onclick="deleteLog()">이 기록 삭제</span>
   </div>
 </div>
 
@@ -844,6 +846,7 @@ document.getElementById('fabBtn').addEventListener('click', ()=>{
       alert('먼저 교재를 등록해주세요.');
       return;
     }
+    prepareNewLogSheet();
     const sel = document.getElementById('lMaterial');
     sel.innerHTML = data.materials.map(m=>`<option value="${m.id}">${escapeHtml(m.name)}</option>`).join('');
     document.getElementById('lDate').value = localDateStr(new Date());
@@ -1036,6 +1039,7 @@ function toggleTodayCheck(materialId){
   const todayStr = localDateStr(new Date());
   const existing = data.logs.find(l=>l.materialId===materialId && l.date===todayStr);
   if(existing){
+    if(existing.note && !confirm(`오늘 체크를 취소하면 메모도 함께 지워져요.\n\n"${existing.note}"\n\n취소할까요?`)) return;
     data.logs = data.logs.filter(l=>l!==existing);
   } else {
     data.logs.push({ id:'l_'+Date.now(), materialId, date: todayStr, fromUnit:0, toUnit:1, note:'' });
@@ -1176,7 +1180,7 @@ function logItemHtml(l, hideMaterialName){
     ? progressTxt
     : `<b>${escapeHtml(mName)}</b> · ${progressTxt}`;
   return `
-    <div class="log-item">
+    <div class="log-item" onclick="openLogEdit('${l.id}')">
       <div class="log-date">${formatDate(l.date)}</div>
       <div class="log-body">${bodyMain}</div>
       ${l.note ? `<div class="log-note">${escapeHtml(l.note)}</div>` : ''}
@@ -1184,7 +1188,64 @@ function logItemHtml(l, hideMaterialName){
   `;
 }
 
+let editingLogId = null;
+function prepareNewLogSheet(){
+  editingLogId = null;
+  document.getElementById('logSheetTitle').textContent = '記録 · 오늘 공부 기록';
+  document.getElementById('logSaveBtn').textContent = '기록하기';
+  document.getElementById('lMaterial').disabled = false;
+  document.getElementById('logDeleteLink').style.display = 'none';
+}
+// 기록 수정: 기록을 누르면 날짜·진도·메모를 고치거나 지울 수 있음
+function openLogEdit(logId){
+  const l = data.logs.find(x=>x.id===logId);
+  if(!l) return;
+  const m = data.materials.find(x=>x.id===l.materialId);
+  if(!m){ if(confirm('삭제된 교재의 기록이에요. 이 기록을 지울까요?')){ data.logs = data.logs.filter(x=>x!==l); render(); syncToGitHub(); } return; }
+  editingLogId = logId;
+  const sel = document.getElementById('lMaterial');
+  sel.innerHTML = `<option value="${m.id}">${escapeHtml(m.name)}</option>`;
+  sel.disabled = true;
+  updateLogDefaultUnit();
+  document.getElementById('lDate').value = l.date;
+  document.getElementById('lNote').value = l.note || '';
+  if(m.trackMode==='song') document.getElementById('lSongStage').value = l.toUnit;
+  else if(m.trackMode!=='check') document.getElementById('lToUnit').value = l.toUnit;
+  document.getElementById('logSheetTitle').textContent = '記録編集 · 기록 수정';
+  document.getElementById('logSaveBtn').textContent = '저장';
+  document.getElementById('logDeleteLink').style.display = 'block';
+  openSheet('overlayLog');
+}
+function logsOf(materialId){
+  // 날짜순(같은 날짜는 입력 순서) 정렬
+  return data.logs.filter(l=>l.materialId===materialId)
+    .sort((a,b)=> a.date===b.date ? String(a.id).localeCompare(String(b.id), undefined, {numeric:true}) : a.date.localeCompare(b.date));
+}
+function syncCurrentFromLatest(m, fallback){
+  // 교재의 현재 진도 = 가장 최근 날짜 기록의 진도 (기록이 없으면 fallback)
+  if(m.trackMode==='check') return;
+  const list = logsOf(m.id);
+  const v = list.length ? list[list.length-1].toUnit : fallback;
+  if(v===undefined || v===null) return;
+  m.currentUnit = m.trackMode==='song' ? v : Math.max(0, Math.min(v, m.totalUnits));
+}
+function deleteLog(){
+  const l = data.logs.find(x=>x.id===editingLogId);
+  if(!l) return;
+  if(!confirm('이 기록을 삭제할까요?')) return;
+  const m = data.materials.find(x=>x.id===l.materialId);
+  const list = m ? logsOf(m.id) : [];
+  const wasLatest = list.length && list[list.length-1] === l;
+  data.logs = data.logs.filter(x=>x!==l);
+  if(m && wasLatest) syncCurrentFromLatest(m, l.fromUnit);
+  editingLogId = null;
+  closeSheet('overlayLog');
+  render();
+  syncToGitHub();
+}
+
 function quickLog(materialId){
+  prepareNewLogSheet();
   const sel = document.getElementById('lMaterial');
   sel.innerHTML = data.materials.map(m=>`<option value="${m.id}" ${m.id===materialId?'selected':''}>${escapeHtml(m.name)}</option>`).join('');
   document.getElementById('lDate').value = localDateStr(new Date());
@@ -1282,6 +1343,34 @@ function saveLog(){
     alert('교재와 날짜를 확인해주세요.');
     return;
   }
+  if(editingLogId){
+    const l = data.logs.find(x=>x.id===editingLogId);
+    if(!l){ closeSheet('overlayLog'); return; }
+    if(m.trackMode === 'check'){
+      if(date!==l.date && data.logs.some(x=>x!==l && x.materialId===materialId && x.date===date)){
+        alert('그 날짜에는 이미 체크 기록이 있어요.'); return;
+      }
+    } else {
+      const v = parseInt(document.getElementById(m.trackMode==='song' ? 'lSongStage' : 'lToUnit').value);
+      if(isNaN(v)){ alert('진도를 입력해주세요.'); return; }
+      l.toUnit = v;
+    }
+    l.date = date;
+    l.note = note;
+    syncCurrentFromLatest(m);
+    editingLogId = null;
+    closeSheet('overlayLog');
+    render();
+    syncToGitHub();
+    return;
+  }
+  // 지난 날짜 기록이면: 그 날 이전 기록의 진도를 시작점으로 쓰고, 교재의 현재 진도는 건드리지 않음
+  const prior = logsOf(materialId);
+  const latestDate = prior.length ? prior[prior.length-1].date : null;
+  const isLatest = !latestDate || date >= latestDate;
+  const before = prior.filter(l=>l.date<=date);
+  const after = prior.filter(l=>l.date>date);
+  const startFor = before.length ? before[before.length-1].toUnit : (after.length ? after[0].fromUnit : (m.currentUnit||0));
   if(m.trackMode === 'check'){
     // 같은 날짜 기록이 이미 있으면 메모만 덮어쓰기
     const existing = data.logs.find(l=>l.materialId===materialId && l.date===date);
@@ -1292,18 +1381,18 @@ function saveLog(){
     }
   } else if(m.trackMode === 'song'){
     const toUnit = parseInt(document.getElementById('lSongStage').value);
-    const fromUnit = m.currentUnit || 0;
+    const fromUnit = isLatest ? (m.currentUnit || 0) : startFor;
     data.logs.push({ id:'l_'+Date.now(), materialId, date, fromUnit, toUnit, note });
-    m.currentUnit = toUnit;
+    if(isLatest) m.currentUnit = toUnit;
   } else {
     const toUnit = parseInt(document.getElementById('lToUnit').value);
     if(isNaN(toUnit)){
       alert('진도를 입력해주세요.');
       return;
     }
-    const fromUnit = m.currentUnit;
+    const fromUnit = isLatest ? m.currentUnit : startFor;
     data.logs.push({ id:'l_'+Date.now(), materialId, date, fromUnit, toUnit, note });
-    m.currentUnit = Math.max(0, Math.min(toUnit, m.totalUnits));
+    if(isLatest) m.currentUnit = Math.max(0, Math.min(toUnit, m.totalUnits));
   }
   closeSheet('overlayLog');
   render();
@@ -1502,6 +1591,15 @@ document.addEventListener('visibilitychange', ()=>{
   if(hasPendingChanges()) flushSave(); else syncFromGitHub().catch(e=>console.warn(e));
 });
 window.addEventListener('online', ()=>{ if(settings) flushSave(); });
+
+// 켜 둔 채 날짜가 바뀌면 오늘 체크·연속 일수를 다시 계산
+let lastRenderedDay = localDateStr(new Date());
+function refreshIfNewDay(){
+  const t = localDateStr(new Date());
+  if(t !== lastRenderedDay){ lastRenderedDay = t; render(); }
+}
+setInterval(refreshIfNewDay, 60000);
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) refreshIfNewDay(); });
 
 function setSyncStatus(msg){
   const el = document.getElementById('syncStatus');
