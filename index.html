@@ -349,6 +349,31 @@
     font-size:11.5px;
     color:var(--sumi-soft);
   }
+  .pace-line{
+    margin-top:8px;font-size:11.5px;color:var(--sumi-soft);line-height:1.5;
+  }
+  .pace-line b{color:var(--ai);font-weight:700;}
+  .study-cal{
+    background:var(--washi-card);border:1px solid var(--line);border-radius:var(--radius);
+    box-shadow:var(--shadow);padding:14px 14px 12px;margin-bottom:14px;
+  }
+  .study-cal-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:10px;}
+  .study-cal-title{font-size:13px;font-weight:700;color:var(--sumi);}
+  .study-cal-sum{font-size:11.5px;color:var(--sumi-soft);}
+  .study-cal-sum b{color:var(--shu);}
+  .study-cal-grid{
+    display:grid;grid-template-rows:repeat(7,1fr);grid-auto-flow:column;grid-auto-columns:1fr;gap:3px;
+    max-width:420px;margin:0 auto;
+  }
+  .sc-cell{aspect-ratio:1;border-radius:3px;background:color-mix(in srgb, var(--grid-line) 45%, transparent);}
+  .sc-cell.l1{background:color-mix(in srgb, var(--shu) 35%, transparent);}
+  .sc-cell.l2{background:color-mix(in srgb, var(--shu) 65%, transparent);}
+  .sc-cell.l3{background:var(--shu);}
+  .sc-cell.future{background:transparent;}
+  .sc-cell.today{box-shadow:0 0 0 1.5px var(--ai);}
+  .study-cal-legend{display:flex;justify-content:flex-end;align-items:center;gap:3px;margin-top:8px;font-size:10px;color:var(--sumi-soft);}
+  .study-cal-legend .sc-cell{width:10px;}
+
   .check-grid{
     display:grid;
     grid-template-columns:repeat(14,1fr);
@@ -645,6 +670,7 @@
       <span class="log-toggle-btn" data-mode="material">교재별</span>
       <span class="log-toggle-btn" data-mode="completed">완료한 교재</span>
     </div>
+    <div id="studyCal"></div>
     <div id="completedSection" style="display:none;"></div>
     <div id="logListWrap"></div>
   </div>
@@ -966,6 +992,7 @@ function progressCardHtml(m){
       </div>
       <div class="unit-line">${m.currentUnit} / ${m.totalUnits} ${escapeHtml(m.unitLabel)}</div>
       <div class="grid-meter">${cells}</div>
+      ${paceInfo(m)}
       <div class="card-foot">
         <span class="last-touch">${lastTxt}</span>
         <div style="display:flex;gap:8px;">
@@ -1109,6 +1136,7 @@ function renderLogs(){
   const logListEl = document.getElementById('logListWrap');
   const completedEl = document.getElementById('completedSection');
 
+  renderStudyCal();
   if(logViewMode === 'completed'){
     logListEl.style.display = 'none';
     completedEl.style.display = '';
@@ -1127,6 +1155,66 @@ function renderLogs(){
   } else {
     renderLogsByDate(logListEl);
   }
+}
+
+function renderStudyCal(){
+  const el = document.getElementById('studyCal');
+  if(logViewMode === 'completed' || data.logs.length === 0){ el.innerHTML = ''; return; }
+  const counts = {};
+  data.logs.forEach(l=>{ counts[l.date] = (counts[l.date]||0) + 1; });
+  const WEEKS = 16;
+  const today = new Date(); today.setHours(0,0,0,0);
+  const todayS = localDateStr(today);
+  // 시작: (WEEKS-1)주 전의 일요일
+  const start = new Date(today);
+  start.setDate(start.getDate() - today.getDay() - (WEEKS-1)*7);
+  let cells = '';
+  for(let i=0;i<WEEKS*7;i++){
+    const d = new Date(start); d.setDate(start.getDate()+i);
+    const ds = localDateStr(d);
+    const n = counts[ds] || 0;
+    const future = d > today;
+    const lv = future ? 'future' : (n>=3 ? 'l3' : n===2 ? 'l2' : n===1 ? 'l1' : '');
+    cells += `<div class="sc-cell ${lv} ${ds===todayS?'today':''}" title="${ds}${n?` · ${n}건`:''}"></div>`;
+  }
+  let days30 = 0;
+  for(let i=0;i<30;i++){ const d=new Date(today); d.setDate(d.getDate()-i); if(counts[localDateStr(d)]) days30++; }
+  let week = 0;
+  for(let i=0;i<=today.getDay();i++){ const d=new Date(today); d.setDate(d.getDate()-i); if(counts[localDateStr(d)]) week++; }
+  el.innerHTML = `
+    <div class="study-cal">
+      <div class="study-cal-head">
+        <span class="study-cal-title">공부한 날</span>
+        <span class="study-cal-sum">이번 주 <b>${week}일</b> · 최근 30일 <b>${days30}일</b></span>
+      </div>
+      <div class="study-cal-grid">${cells}</div>
+      <div class="study-cal-legend">적음 <span class="sc-cell"></span><span class="sc-cell l1"></span><span class="sc-cell l2"></span><span class="sc-cell l3"></span> 많음</div>
+    </div>`;
+}
+
+function paceInfo(m){
+  if(!(m.totalUnits>0)) return '';
+  const remaining = m.totalUnits - (m.currentUnit||0);
+  if(remaining <= 0) return '';
+  const WINDOW = 28;
+  const since = new Date(); since.setHours(0,0,0,0); since.setDate(since.getDate()-(WINDOW-1));
+  const sinceS = localDateStr(since);
+  const logs = data.logs.filter(l=>l.materialId===m.id);
+  const gained = logs.filter(l=>l.date>=sinceS).reduce((s,l)=>s+Math.max(0,(l.toUnit||0)-(l.fromUnit||0)),0);
+  if(gained <= 0) return '';
+  // 교재를 4주 안에 시작했다면 첫 기록일부터 계산
+  const first = logs.map(l=>l.date).sort()[0];
+  let days = WINDOW;
+  if(first && first > sinceS){
+    days = Math.max(1, Math.round((new Date() - new Date(first+'T00:00:00'))/86400000) + 1);
+  }
+  const perDay = gained / days;
+  const etaDays = Math.ceil(remaining / perDay);
+  const eta = new Date(); eta.setDate(eta.getDate()+etaDays);
+  const perWeek = perDay*7;
+  const rateTxt = perWeek >= 1 ? `주 ${perWeek >= 10 ? Math.round(perWeek) : perWeek.toFixed(1).replace(/\.0$/,'')}${escapeHtml(m.unitLabel||'')}` : `하루 ${perDay.toFixed(2)}${escapeHtml(m.unitLabel||'')}`;
+  const etaTxt = etaDays > 730 ? '2년 넘게 걸릴 속도' : `<b>${eta.getFullYear()}.${eta.getMonth()+1}.${eta.getDate()}</b> 완료 예상`;
+  return `<div class="pace-line">최근 속도 ${rateTxt} · ${etaTxt}</div>`;
 }
 
 function renderLogsByDate(el){
