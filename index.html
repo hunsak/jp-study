@@ -640,8 +640,11 @@
 
 <script>
 // ---------- 상태 ----------
+const LS_DATA = 'jpStudyData-v1'; // { data, base } — 기기에 보관하는 기록과 마지막으로 GitHub와 맞춘 값
 let data = { materials: [], logs: [] };
+let base = null; // 마지막으로 GitHub와 맞춘 데이터 (3-way 병합 기준). null = 아직 맞춘 적 없음
 let sha = null;
+loadLocalData();
 let settings = JSON.parse(localStorage.getItem('jpStudySettings') || 'null');
 let editingMaterialId = null;
 let logViewMode = 'date';
@@ -1161,8 +1164,60 @@ function saveLog(){
   syncToGitHub();
 }
 
+// ---------- 기기 저장 ----------
+function loadLocalData(){
+  try{
+    const saved = JSON.parse(localStorage.getItem(LS_DATA) || 'null');
+    if(saved && saved.data){
+      data = saved.data;
+      if(!data.materials) data.materials = [];
+      if(!data.logs) data.logs = [];
+      base = saved.base || null;
+    }
+  }catch(e){ console.error(e); }
+}
+function saveLocalData(){
+  try{ localStorage.setItem(LS_DATA, JSON.stringify({ data, base })); }
+  catch(e){ console.error(e); setSyncStatus('기기 저장 실패: '+e.message); }
+}
+
+// ---------- 병합 (여행일지와 같은 3-way 방식) ----------
+// base(마지막으로 맞춘 값)와 비교해 이 기기에서 바꾼 것만 원격 데이터 위에 얹는다.
+// 같은 항목을 양쪽에서 바꿨으면 이 기기 것이 이긴다. 다른 기기에서 추가·삭제한 것은 그대로 살아남는다.
+function clone(o){ return JSON.parse(JSON.stringify(o)); }
+function stable(v){
+  if(v === undefined) return 'u';
+  if(v === null || typeof v !== 'object') return JSON.stringify(v);
+  if(Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
+  return '{' + Object.keys(v).sort().map(k=> JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}';
+}
+function jeq(a, b){ return stable(a) === stable(b); }
+function mergeById(baseArr, localArr, remoteArr){
+  const toMap = arr => { const m = {}; (arr||[]).forEach(x=>{ if(x && x.id) m[x.id] = x; }); return m; };
+  const b = toMap(baseArr), l = toMap(localArr), out = toMap(clone(remoteArr || []));
+  new Set([...Object.keys(b), ...Object.keys(l)]).forEach(id=>{
+    if(!jeq(b[id], l[id])){
+      if(l[id] === undefined) delete out[id]; else out[id] = clone(l[id]);
+    }
+  });
+  const order = [];
+  (remoteArr||[]).concat(localArr||[]).forEach(x=>{ if(x && x.id && out[x.id] && !order.includes(x.id)) order.push(x.id); });
+  return order.map(id=>out[id]);
+}
+function pickData(d){ return { materials: (d && d.materials) || [], logs: (d && d.logs) || [] }; }
+function threeWay(b, l, r){
+  b = pickData(b); l = pickData(l); r = pickData(r);
+  return { materials: mergeById(b.materials, l.materials, r.materials), logs: mergeById(b.logs, l.logs, r.logs) };
+}
+function hasPendingChanges(){
+  const cur = pickData(data);
+  if(!base) return cur.materials.length > 0 || cur.logs.length > 0;
+  return !jeq(pickData(base), cur);
+}
+
 // ---------- GitHub Contents API 동기화 ----------
 function saveSettings(){
+  const prev = settings;
   settings = {
     owner: document.getElementById('sOwner').value.trim(),
     repo: document.getElementById('sRepo').value.trim(),
@@ -1172,6 +1227,10 @@ function saveSettings(){
   if(!settings.owner || !settings.repo || !settings.token){
     alert('사용자명, 저장소, 토큰을 모두 입력해주세요.');
     return;
+  }
+  // 다른 파일로 바꾸면 예전 기준값은 의미가 없으므로 버린다(삭제가 잘못 전파되지 않게)
+  if(!prev || prev.owner!==settings.owner || prev.repo!==settings.repo || prev.path!==settings.path){
+    base = null; sha = null; saveLocalData();
   }
   localStorage.setItem('jpStudySettings', JSON.stringify(settings));
   loadFromGitHub();
@@ -1188,66 +1247,115 @@ function apiUrl(){
   return `https://api.github.com/repos/${settings.owner}/${settings.repo}/contents/${settings.path}`;
 }
 
+// 원격 파일 읽기. 없으면 null. (브라우저 캐시를 쓰면 옛 sha로 저장하다 거절되므로 no-store)
+async function githubGet(){
+  const res = await fetch(apiUrl(), { headers: { Authorization: `token ${settings.token}` }, cache: 'no-store' });
+  if(res.status===404) return null;
+  if(!res.ok) throw new Error('GitHub 응답 오류: '+res.status);
+  const json = await res.json();
+  const decoded = decodeURIComponent(escape(atob(json.content)));
+  return { sha: json.sha, data: pickData(JSON.parse(decoded)) };
+}
+async function githubPut(content, currentSha){
+  const body = {
+    message: `update ${new Date().toISOString()}`,
+    content: btoa(unescape(encodeURIComponent(JSON.stringify(content, null, 2)))),
+  };
+  if(currentSha) body.sha = currentSha;
+  const res = await fetch(apiUrl(), {
+    method: 'PUT',
+    headers: { Authorization: `token ${settings.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  if(!res.ok){
+    const err = await res.json().catch(()=>({}));
+    const e = new Error(err.message || res.status);
+    e.status = res.status;
+    throw e;
+  }
+  return res.json();
+}
+
+// 원격 값을 받아 내 변경과 합친다. 그 사이 이 기기에서 바꾼 것도 지켜진다.
+function adoptRemote(remoteData, remoteSha){
+  data = threeWay(base, data, remoteData);
+  base = clone(pickData(remoteData));
+  sha = remoteSha;
+  saveLocalData();
+  render();
+}
+
+let saving = false, saveQueued = false, saveTimer = null;
+
+async function syncFromGitHub(){
+  if(!settings || saving) return;
+  const remote = await githubGet();
+  if(remote) adoptRemote(remote.data, remote.sha);
+  else { sha = null; }
+  if(hasPendingChanges()) flushSave();
+}
+
 async function loadFromGitHub(){
   if(!settings) return;
   setSyncStatus('불러오는 중...');
   try{
-    const res = await fetch(apiUrl(), {
-      headers: { Authorization: `token ${settings.token}` }
-    });
-    if(res.status===404){
-      data = { materials: [], logs: [] };
-      sha = null;
-      setSyncStatus('새 데이터 파일로 시작합니다.');
-      render();
-      return;
-    }
-    if(!res.ok) throw new Error('GitHub 응답 오류: '+res.status);
-    const json = await res.json();
-    sha = json.sha;
-    const decoded = decodeURIComponent(escape(atob(json.content)));
-    data = JSON.parse(decoded);
-    if(!data.materials) data.materials=[];
-    if(!data.logs) data.logs=[];
+    await syncFromGitHub();
     setSyncStatus('동기화 완료 ✓');
     closeSheet('overlaySettings');
-    render();
   }catch(e){
     console.error(e);
-    setSyncStatus('불러오기 실패: '+e.message);
+    setSyncStatus('불러오기 실패: '+e.message+' · 이 기기에 저장된 기록을 보여주고 있어요');
   }
 }
 
-async function syncToGitHub(){
-  if(!settings){ return; }
-  setSyncStatus('저장 중...');
+// 저장은 한 번에 하나씩. 저장 직전에 최신 원격 값을 받아 내 변경만 얹어서 올린다.
+async function attemptSave(n){
   try{
-    const content = btoa(unescape(encodeURIComponent(JSON.stringify(data, null, 2))));
-    const body = {
-      message: `update ${new Date().toISOString()}`,
-      content,
-    };
-    if(sha) body.sha = sha;
-    const res = await fetch(apiUrl(), {
-      method: 'PUT',
-      headers: {
-        Authorization: `token ${settings.token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(body)
-    });
-    if(!res.ok){
-      const err = await res.json().catch(()=>({}));
-      throw new Error(err.message || res.status);
-    }
-    const json = await res.json();
-    sha = json.content.sha;
+    const remote = await githubGet();
+    const merged = threeWay(base, data, remote ? remote.data : null);
+    const res = await githubPut(merged, remote ? remote.sha : null);
+    adoptRemote(merged, res.content.sha);
+  }catch(e){
+    if(n < 2 && (e.status===409 || e.status===422)) return attemptSave(n+1);
+    throw e;
+  }
+}
+async function flushSave(){
+  clearTimeout(saveTimer); saveTimer = null;
+  if(!settings || !hasPendingChanges()) return;
+  if(saving){ saveQueued = true; return; }
+  saving = true; saveQueued = false;
+  setSyncStatus('저장 중...');
+  let ok = false;
+  try{
+    await attemptSave(0);
+    ok = true;
     setSyncStatus('저장 완료 ✓ '+new Date().toLocaleTimeString('ko-KR'));
   }catch(e){
     console.error(e);
-    setSyncStatus('저장 실패: '+e.message);
+    setSyncStatus('저장 실패: '+e.message+' · 기기에 보관해 두고 자동으로 다시 시도해요');
+    saveTimer = setTimeout(flushSave, 15000);
+  }finally{
+    saving = false;
   }
+  if(ok && (saveQueued || hasPendingChanges())) flushSave();
 }
+
+// 모든 변경 뒤에 호출: 먼저 기기에 저장하고, 잠시 뒤 GitHub에 올린다.
+function syncToGitHub(){
+  saveLocalData();
+  if(!settings) return;
+  setSyncStatus('저장 대기 중...');
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flushSave, 800);
+}
+
+document.addEventListener('visibilitychange', ()=>{
+  if(!settings) return;
+  if(document.visibilityState === 'hidden'){ flushSave(); return; }
+  if(hasPendingChanges()) flushSave(); else syncFromGitHub().catch(e=>console.warn(e));
+});
+window.addEventListener('online', ()=>{ if(settings) flushSave(); });
 
 function setSyncStatus(msg){
   const el = document.getElementById('syncStatus');
@@ -1277,6 +1385,7 @@ function daysAgoText(d){
 }
 
 // ---------- 시작 ----------
+render(); // 기기에 저장된 기록을 먼저 보여주고, 그다음 GitHub와 맞춘다
 if(settings){
   loadFromGitHub();
 } else {
