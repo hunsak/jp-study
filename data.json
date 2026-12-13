@@ -6,7 +6,7 @@
       "type": "앱",
       "unitLabel": "장기기억단어",
       "totalUnits": 11664,
-      "currentUnit": 598,
+      "currentUnit": 1165,
       "addedDate": "2026-08-17"
     },
     {
@@ -820,6 +820,14 @@
       "date": "2026-10-31",
       "fromUnit": 541,
       "toUnit": 598,
+      "note": ""
+    },
+    {
+      "id": "l_1797140047909",
+      "materialId": "m_1787006425577",
+      "date": "2026-12-13",
+      "fromUnit": 598,
+      "toUnit": 1165,
       "note": ""
     }
   ]
