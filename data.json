@@ -153,7 +153,7 @@
       "trackMode": "song",
       "unitLabel": "단계",
       "totalUnits": 5,
-      "currentUnit": 0,
+      "currentUnit": 1,
       "addedDate": "2026-10-07"
     }
   ],
@@ -828,6 +828,14 @@
       "date": "2026-12-13",
       "fromUnit": 598,
       "toUnit": 1165,
+      "note": ""
+    },
+    {
+      "id": "l_1797140137238",
+      "materialId": "m_1791365751001",
+      "date": "2026-12-13",
+      "fromUnit": 0,
+      "toUnit": 1,
       "note": ""
     }
   ]
